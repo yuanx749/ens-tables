@@ -1,0 +1,9 @@
+64824 4 ensembl_mart_116.sql.gz
+49372 2 hsapiens_gene_ensembl__gene__main.txt.gz
+46575 1 hsapiens_gene_ensembl__homolog_mmusculus__dm.txt.gz
+48603 1 hsapiens_gene_ensembl__ox_entrezgene__dm.txt.gz
+44272 1 hsapiens_gene_ensembl__ox_hgnc__dm.txt.gz
+15810 1 hsapiens_gene_ensembl__tra_is_canonical__dm.txt.gz
+64168 6 hsapiens_gene_ensembl__transcript__main.txt.gz
+03055 1 meta_conf__dataset__main.txt.gz
+21217 37 meta_conf__xml__dm.txt.gz
