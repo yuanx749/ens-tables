@@ -54,6 +54,20 @@ class TestQuery:
             (SNORD1C, "ENSMUSG00000077604", "ortholog_one2many"),
         ]
 
+    @pytest.mark.parametrize("strand", [1, "1", [1]])
+    def test_scalar_and_list_filter_values(self, strand):
+        genes = et.query(HUMAN, ["external_gene_name"], {"chromosome_name": "MT", "strand": strand})
+        assert rows(genes) == [("MT-CO1",), ("MT-ND1",)]
+
+    @pytest.mark.parametrize("filters", [{"chromosome_name": []}, {"start": ""}, {"end": [" "]}])
+    def test_empty_filter_is_rejected(self, filters):
+        with pytest.raises(ValueError, match="has no value"):
+            et.query(HUMAN, ["ensembl_gene_id"], filters)
+
+    def test_range_filter_takes_one_value(self):
+        with pytest.raises(ValueError, match="takes one value"):
+            et.query(HUMAN, ["ensembl_gene_id"], {"chromosome_name": "1", "start": [1, 2]})
+
     def test_list_filter_on_cross_reference_table(self):
         genes = et.query(HUMAN, ["ensembl_gene_id", "hgnc_symbol"], {"hgnc_symbol": "TP53,BRCA1"})
         assert rows(genes) == [(BRCA1, "BRCA1"), (TP53, "TP53")]

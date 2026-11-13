@@ -137,7 +137,7 @@ def _parse_config(xml):
     attributes = {}
     pages = {}
     pointers = {}
-    for page in root.iter("AttributePage"):
+    for index, page in enumerate(root.iter("AttributePage")):
         pages[page.get("internalName")] = names = []
         for element in page.iter("AttributeDescription"):
             names.append(element.get("internalName"))
@@ -150,12 +150,12 @@ def _parse_config(xml):
                 | {
                     "description": element.get("description", ""),
                     "page": page.get("internalName"),
-                    "default": element.get("default") == "true",
+                    "default": index == 0 and element.get("default") == "true",
                 },
             )
     for name, target in pointers.items():
         if target in attributes:
-            attributes[name] = attributes[target] | {"page": attributes[name]["page"]}
+            attributes[name] = attributes[target] | {key: attributes[name][key] for key in ("page", "default")}
     filters = {}
     for element in root.iter():
         if element.tag in {"FilterDescription", "Option"} and element.get("field") and element.get("tableConstraint"):
@@ -229,12 +229,16 @@ def _boolean(value, name):
 def _mask(column, spec, value, name):
     if spec["type"] == "boolean":
         return column.notna() == _boolean(value, name)
+    items = value.split(",") if isinstance(value, str) else value if isinstance(value, (list, tuple)) else [value]
+    values = [str(item) for item in items if str(item).strip()]
+    if not values:
+        raise ValueError(f"Filter {name!r} has no value; leave the filter out to apply no restriction.")
     if spec["qualifier"] == "=":
-        values = value.split(",") if isinstance(value, str) else value
-        return column.astype("string").isin([str(item) for item in values])
-    if spec["qualifier"] == ">=":
-        return column >= int(value)
-    return column <= int(value)
+        return column.astype("string").isin(values)
+    if len(values) > 1:
+        raise ValueError(f"Filter {name!r} takes one value, not {values}.")
+    bound = int(values[0])
+    return column >= bound if spec["qualifier"] == ">=" else column <= bound
 
 
 def datasets(*, release=LAST_RELEASE):
@@ -244,14 +248,18 @@ def datasets(*, release=LAST_RELEASE):
 
 
 def attributes(dataset, *, release=LAST_RELEASE):
-    """Attributes of a BioMart dataset; `available` is False for server-computed ones such as sequences."""
+    """Attributes of a BioMart dataset.
+
+    `default` marks BioMart's default attributes; `available` is False for server-computed ones
+    such as sequences.
+    """
     specs = _config(release, dataset)["attributes"]
     return pd.DataFrame(
         [
-            (name, spec["display_name"], spec["description"], spec["page"], _available(spec, release))
+            (name, spec["display_name"], spec["description"], spec["page"], spec["default"], _available(spec, release))
             for name, spec in specs.items()
         ],
-        columns=["name", "display_name", "description", "page", "available"],
+        columns=["name", "display_name", "description", "page", "default", "available"],
     )
 
 

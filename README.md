@@ -29,9 +29,35 @@ et.attributes("hsapiens_gene_ensembl")  # attribute names, pages and availabilit
 et.filters("hsapiens_gene_ensembl")
 ```
 
-Attribute and filter names come from BioMart's dataset configuration. List filters take a list or a comma-separated string; boolean filters take `True`/`"only"` or `False`/`"excluded"`. As in BioMart, one query takes attributes from a single attribute page, and duplicate rows are dropped unless `unique=False`.
+Attribute and filter names come from BioMart's dataset configuration. Boolean filters take `True`/`"only"` or `False`/`"excluded"`; other filters take a value, a list or a comma-separated string, and an empty value raises an error. As in BioMart, one query takes attributes from a single attribute page, and duplicate rows are dropped unless `unique=False`.
 
 The composite `chromosomal_region` filter is not supported: `filters()` marks it as unavailable and queries using it raise an error. For an interval, use the `chromosome_name`, `start`, `end` and optional `strand` filters.
+
+## Replacing pybiomart and scanpy.queries
+
+For the supported Ensembl gene queries, change the imports as shown below.
+
+```python
+from ens_tables.pybiomart import Dataset  # instead of: from pybiomart import Dataset
+
+dataset = Dataset(name="hsapiens_gene_ensembl", host="http://www.ensembl.org")
+dataset.query(attributes=["ensembl_gene_id", "external_gene_name"], filters={"chromosome_name": ["MT"]})
+
+from ens_tables import scanpy as queries  # instead of: scanpy.queries
+
+queries.mitochondrial_genes("hsapiens")
+queries.biomart_annotations("hsapiens", ["ensembl_gene_id", "start_position", "end_position", "chromosome_name"])
+```
+
+- The adapters provide `Server` / `Mart` / `Dataset` navigation, metadata lists and `Dataset.query`, plus Scanpy's `mitochondrial_genes` and `biomart_annotations`. Nine release-116 comparisons with pybiomart 0.2.0 and Scanpy 1.13.0, on human and mouse datasets, match on columns, dtypes and values after sorting rows. Other pybiomart HTTP methods, connection properties and exception types are not reproduced.
+- The host only selects the release. `www.ensembl.org` and its mirrors mean 116, the last release with BioMart. Archive hosts that still exist (`jun2026` back to `dec2021`, `may2015`, `oct2014`, `feb2014`) mean their own release. For any other host, pass `release=N`.
+- An explicit `release=N` overrides the host mapping and selects that release's standard Ensembl dump. It does not enable GRCh37 or another BioMart provider.
+- The default host, including an explicit `host=None`, is Ensembl; original pybiomart defaults to `www.biomart.org`. Only the gene mart (`ENSEMBL_MART_ENSEMBL`) and the `default` virtual schema are supported; other values raise an error.
+- `path`, `port`, `use_cache` and the mart's `extra_params` are accepted for call compatibility but do not control the local backend. Queries always use the table cache described below, including when `use_cache=False`.
+- Filters such as `ensembl_gene_id`, which pybiomart rejects as unknown, work here.
+- Metadata lists use the dump configuration, including resolved pointer attributes and additional filters; they are not identical to pybiomart's lists. Server-computed attributes and compound filters remain unsupported.
+- Empty filter values such as `chromosome_name=[]`, `""` or `[""]` raise an error. BioMart ignores some of them and rejects others; leave the filter out to apply no restriction.
+- As in pybiomart's TSV parsing, a query returning a single column skips missing values; multi-column results retain missing cells.
 
 ## How it works
 
@@ -52,7 +78,6 @@ For legacy releases with BioMart dumps, Ensembl publishes the tables and dataset
 ## Planned
 
 - New-platform annotations (`annotation="2026_04"`): genes, cross-references and homologies from the per-assembly FTP files. New-platform homologies are RBBH/BBH rather than Compara orthology types, so results will record the method.
-- Drop-in replacements for pybiomart's `Server` / `Dataset.query` and scanpy's `biomart_annotations` and `mitochondrial_genes`.
 
 ## Development
 
