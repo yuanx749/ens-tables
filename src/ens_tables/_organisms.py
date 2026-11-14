@@ -1,8 +1,11 @@
 """Tables from the per-assembly files of the new Ensembl platform (ftp.ebi.ac.uk/pub/ensemblorganisms)."""
 
 import re
+import tempfile
 import urllib.request
+from contextlib import ExitStack
 from functools import cache
+from pathlib import Path
 from urllib.parse import unquote
 
 import pandas as pd
@@ -13,7 +16,7 @@ import pyarrow.parquet as pq
 
 from ._cache import cache_root, download, fetch, logger, md5, organisms_root, temporary
 
-TABLE_FORMAT = 3
+TABLE_FORMAT = 4
 ROW_GROUP = 100_000
 ACCESSION = re.compile(r"(GC[AF])_(\d{3})(\d{3})(\d{3})\.(\d+)")
 ANNOTATION = re.compile(r"\d{4}_\d{2}")
@@ -72,20 +75,27 @@ def _md5sums(url, local):
     return sums
 
 
-def _convert(url, local, name, path, read):
-    """Download `name`, check it against md5sum.txt and write the tables `read` returns to `path`."""
+def _convert(url, local, name, path, write):
+    """Download `name`, check it against md5sum.txt and let `write(raw, path)` write the tables to `path`."""
     if all(target.exists() for target in path.values()):
         logger.info("Using cached %s", url)
         return
     raw = download(f"{url}/{name}", local, _md5sums(url, local)[name], md5, suffix=f"-{name}")
     try:
         logger.info("Converting %s", name)
+        write(raw, path)
+    finally:
+        raw.unlink()
+
+
+def _tables(read):
+    def write(raw, path):
         for kind, table in read(raw).items():
             part = temporary(path[kind].parent, ".parquet")
             pq.write_table(table, part, row_group_size=ROW_GROUP)
             part.replace(path[kind])
-    finally:
-        raw.unlink()
+
+    return write
 
 
 def _read(path, attrs, filters=None):
@@ -180,23 +190,54 @@ def _blank_to_null(column):
     return pc.if_else(pc.equal(column, ""), pa.scalar(None, pa.string()), column)
 
 
-def _read_xref(path):
-    table = csv.read_csv(
-        path,
-        parse_options=csv.ParseOptions(delimiter="\t", quote_char=False),
-        convert_options=csv.ConvertOptions(
-            column_types={name: pa.string() for name in XREF_COLUMNS if name != "level"}
-        ),
-    )
-    columns = {name: _blank_to_null(table[name]) for name in table.column_names}
+def _xref_batch(batch):
+    columns = {name: _blank_to_null(batch[name]) for name in batch.schema.names}
     for name in ["ensembl_identity", "xref_identity"]:
         columns[name] = columns[name].cast(pa.float64())
     protein, transcript = columns["protein_stable_id"], columns["transcript_stable_id"]
     columns["level"] = pc.if_else(
         pc.is_valid(protein), "protein", pc.if_else(pc.is_valid(transcript), "transcript", "gene")
     )
-    table = pa.table({new: columns[old] for old, new in XREF_COLUMNS.items()})
-    return {"xrefs": table.sort_by([("db_name", "ascending"), ("ensembl_gene_id", "ascending")])}
+    return pa.table({new: columns[old] for old, new in XREF_COLUMNS.items()})
+
+
+def _write_xrefs(raw, path):
+    """Write the xref table grouped by `db_name`, so reads of a few databases skip the other row groups.
+
+    Batches are first split into one file per database, then appended database by database, so
+    memory is bounded by the largest database rather than the whole table.
+    """
+    path["xrefs"].parent.mkdir(parents=True, exist_ok=True)
+    reader = csv.open_csv(
+        raw,
+        read_options=csv.ReadOptions(block_size=16 << 20),
+        parse_options=csv.ParseOptions(delimiter="\t", quote_char=False),
+        convert_options=csv.ConvertOptions(
+            column_types={name: pa.string() for name in XREF_COLUMNS if name != "level"}
+        ),
+    )
+    with reader, tempfile.TemporaryDirectory(dir=path["xrefs"].parent) as scratch:
+        schema = _xref_batch(pa.Table.from_batches([], reader.schema)).schema
+        writers = {}
+        with ExitStack() as stack:
+            for batch in reader:
+                table = _xref_batch(batch)
+                for database in pc.unique(table["db_name"]).to_pylist():
+                    if database is None:
+                        raise ValueError(f"{raw.name} has a row without db_name.")
+                    if database not in writers:
+                        writers[database] = stack.enter_context(
+                            pq.ParquetWriter(Path(scratch) / f"{len(writers)}.parquet", schema)
+                        )
+                    writers[database].write_table(table.filter(pc.equal(table["db_name"], database)))
+        part = temporary(path["xrefs"].parent, ".parquet")
+        try:
+            with pq.ParquetWriter(part, schema) as out:
+                for database in sorted(writers):
+                    out.write_table(pq.read_table(writers[database].where), row_group_size=ROW_GROUP)
+            part.replace(path["xrefs"])
+        finally:
+            part.unlink(missing_ok=True)
 
 
 def _read_homology(path):
@@ -219,7 +260,7 @@ def _geneset(assembly, provider, annotation, include_alt):
             logger.info("%s publishes no genes-including_alt.gff3.gz; using %s", url, name)
     directory = local / f"tables-v{TABLE_FORMAT}" / name.removesuffix(".gff3.gz")
     path = {kind: directory / f"{kind}.parquet" for kind in ("genes", "transcripts")}
-    _convert(url, local / "geneset", name, path, _read_gff)
+    _convert(url, local / "geneset", name, path, _tables(_read_gff))
     attrs = {
         "source": f"{url}/{name}",
         "md5": sums[name],
@@ -276,7 +317,7 @@ def xrefs(assembly, annotation, *, db=None, provider="ensembl", include_alt=True
     url = f"{_genome_url(assembly, provider, annotation)}/geneset"
     local = _local(assembly, provider, annotation)
     path = {"xrefs": local / f"tables-v{TABLE_FORMAT}" / "xrefs.parquet"}
-    _convert(url, local / "geneset", "xref.tsv.gz", path, _read_xref)
+    _convert(url, local / "geneset", "xref.tsv.gz", path, _write_xrefs)
     filters = None
     if db is not None:
         filters = [("db_name", "in", db)]
@@ -309,7 +350,7 @@ def homologies(assembly, annotation, homology, *, ref_species=None, provider="en
     url = f"{_genome_url(assembly, provider, annotation)}/homology/{homology}"
     local = _local(assembly, provider, annotation)
     path = {"homologies": local / f"tables-v{TABLE_FORMAT}" / f"homologies-{homology}.parquet"}
-    _convert(url, local / "homology" / homology, "homology.tsv.gz", path, _read_homology)
+    _convert(url, local / "homology" / homology, "homology.tsv.gz", path, _tables(_read_homology))
     filters = None
     if ref_species is not None:
         available = pc.unique(pq.read_table(path["homologies"], columns=["ref_species"])[0]).to_pylist()

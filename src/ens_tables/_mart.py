@@ -20,7 +20,6 @@ ESCAPES = {"0": "\0", "b": "\b", "n": "\n", "r": "\r", "t": "\t", "Z": "\x1a"}
 ARROW_TYPES = dict.fromkeys(["tinyint", "smallint", "mediumint", "int", "bigint"], pa.int64()) | dict.fromkeys(
     ["float", "double", "decimal"], pa.float64()
 )
-TABLE_SQL = re.compile(r"CREATE TABLE `(\w+)` \((.*?)\n\) ENGINE", re.S)
 COLUMN_SQL = re.compile(r"^\s+`(\w+)` (\w+)", re.M)
 DUMP_TOKEN = re.compile(rb"\\.|\t|[^\\\t]+", re.S)
 BOOLEAN_VALUES = {True: True, False: False, "only": True, "excluded": False}
@@ -60,32 +59,44 @@ def _fetch(release, name):
 
 
 @cache
-def _schema(release):
+def _sql(release):
     with gzip.open(_fetch(release, f"ensembl_mart_{release}.sql.gz"), "rt", encoding="utf-8") as stream:
-        sql = stream.read()
-    return {
-        table: {name.lower(): sql_type for name, sql_type in COLUMN_SQL.findall(body)}
-        for table, body in TABLE_SQL.findall(sql)
-    }
+        return stream.read()
+
+
+def _columns(release, table):
+    match = re.search(rf"CREATE TABLE `{table}` \((.*?)\n\) ENGINE", _sql(release), re.S)
+    if match is None:
+        raise ValueError(f"The release {release} schema has no table {table}.")
+    return {name.lower(): sql_type for name, sql_type in COLUMN_SQL.findall(match[1])}
+
+
+def _arrow_schema(columns):
+    return pa.schema([(name, ARROW_TYPES.get(sql_type, pa.string())) for name, sql_type in columns.items()])
 
 
 def _read_dump(path, columns):
-    table = csv.read_csv(
+    """Batches of a MySQL text dump with `\\N` as null and backslash escapes resolved."""
+    schema = _arrow_schema(columns)
+    reader = csv.open_csv(
         path,
-        read_options=csv.ReadOptions(column_names=list(columns)),
+        read_options=csv.ReadOptions(column_names=list(columns), block_size=8 << 20),
         parse_options=csv.ParseOptions(delimiter="\t", quote_char=False),
         convert_options=csv.ConvertOptions(
-            column_types={name: ARROW_TYPES.get(sql_type, pa.string()) for name, sql_type in columns.items()},
+            column_types=schema,
             null_values=[r"\N"],
             strings_can_be_null=True,
         ),
     )
-    for index, name in enumerate(table.column_names):
-        column = table[name]
-        if pa.types.is_string(column.type) and pc.any(pc.match_substring(column, "\\")).as_py():
-            values = [None if value is None else _unescape(value) for value in column.to_pylist()]
-            table = table.set_column(index, name, pa.array(values, pa.string()))
-    return table
+    for batch in reader:
+        arrays = []
+        for column in batch.columns:
+            if pa.types.is_string(column.type) and pc.any(pc.match_substring(column, "\\")).as_py():
+                column = pa.array(
+                    [None if value is None else _unescape(value) for value in column.to_pylist()], pa.string()
+                )
+            arrays.append(column)
+        yield pa.RecordBatch.from_arrays(arrays, schema=schema)
 
 
 def _table_path(release, table):
@@ -93,13 +104,15 @@ def _table_path(release, table):
     if path.exists():
         logger.info("Using cached %s", table)
     else:
-        columns = _schema(release)[table]
+        columns = _columns(release, table)
         name = f"{table}.txt.gz"
         raw = download(_url(release, name), path.parent, _checksums(release)[name], suffix=".txt.gz")
         try:
             logger.info("Converting %s", name)
             part = temporary(path.parent, ".parquet")
-            pq.write_table(_read_dump(raw, columns), part)
+            with pq.ParquetWriter(part, _arrow_schema(columns)) as writer:
+                for batch in _read_dump(raw, columns):
+                    writer.write_batch(batch)
             part.replace(path)
         finally:
             raw.unlink()
@@ -117,7 +130,9 @@ def _load(release, table, keys, fields):
 @cache
 def _datasets(release):
     name = "meta_conf__dataset__main"
-    return _read_dump(_fetch(release, f"{name}.txt.gz"), _schema(release)[name]).to_pandas()
+    columns = _columns(release, name)
+    batches = _read_dump(_fetch(release, f"{name}.txt.gz"), columns)
+    return pa.Table.from_batches(list(batches), _arrow_schema(columns)).to_pandas()
 
 
 def _dataset_xml(release, dataset):
@@ -227,7 +242,7 @@ def _config(release, dataset):
 
 
 def _available(spec, release):
-    return bool(spec["field"]) and (spec["table"] == "main" or spec["table"] in _schema(release))
+    return bool(spec["field"]) and (spec["table"] == "main" or f"{spec['table']}.txt.gz" in _checksums(release))
 
 
 def _filter_available(spec, release):

@@ -175,11 +175,11 @@ def test_release_with_older_dump_format(monkeypatch, tmp_path):
     (target / "CHECKSUMS.gz").write_bytes(gzip.compress("\n".join(checksums).encode()))
     monkeypatch.setenv("ENS_TABLES_FTP", (tmp_path / "ftp").as_uri())
     monkeypatch.setenv("ENS_TABLES_CACHE", str(tmp_path / "cache"))
-    for function in [_mart._checksums, _mart._schema, _mart._datasets, _mart._config]:
+    for function in [_mart._checksums, _mart._sql, _mart._datasets, _mart._config]:
         function.cache_clear()
     genes = et.query(HUMAN, ["external_gene_name"], {"chromosome_name": "MT"}, release=75)
     assert rows(genes) == [("MT-CO1",), ("MT-ND1",)]
-    for function in [_mart._checksums, _mart._schema, _mart._datasets, _mart._config]:
+    for function in [_mart._checksums, _mart._sql, _mart._datasets, _mart._config]:
         function.cache_clear()
 
 

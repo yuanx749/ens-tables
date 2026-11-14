@@ -7,7 +7,7 @@ from ens_tables import _mart, _organisms
 DATA = Path(__file__).parent / "data"
 FTP = DATA / "ftp"
 ORGANISMS = DATA / "organisms"
-CACHED = [_mart._checksums, _mart._schema, _mart._datasets, _mart._config, _organisms._md5sums]
+CACHED = [_mart._checksums, _mart._sql, _mart._datasets, _mart._config, _organisms._md5sums]
 
 
 def _use(monkeypatch, cache, **roots):

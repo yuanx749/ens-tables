@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 import ens_tables as et
@@ -197,6 +198,66 @@ def test_malformed_gff_row(tmp_path):
     malformed.write_text(text + "17\tensembl\tgene\t100\t200\t.\t+\t.\n")
     with pytest.raises(pa.ArrowInvalid, match="Expected 9 columns, got 8"):
         et._organisms._read_gff(malformed)
+
+
+def test_xrefs_on_empty_cache(monkeypatch, tmp_path):
+    monkeypatch.setenv("ENS_TABLES_ORGANISMS", ORGANISMS.as_uri())
+    monkeypatch.setenv("ENS_TABLES_CACHE", str(tmp_path / "cache"))
+    et._organisms._md5sums.cache_clear()
+    assert len(et.xrefs(**HUMAN, db="HGNC Symbol")) == 8
+    et._organisms._md5sums.cache_clear()
+
+
+def test_xrefs_without_records(tmp_path):
+    source = ORGANISMS / "GCA/000/001/405/29/ensembl/2026_04/geneset/xref.tsv.gz"
+    with gzip.open(source, "rt") as stream:
+        header = stream.readline()
+    raw = tmp_path / "xref.tsv.gz"
+    with gzip.open(raw, "wt") as stream:
+        stream.write(header)
+    target = tmp_path / "tables/xrefs.parquet"
+    et._organisms._write_xrefs(raw, {"xrefs": target})
+    table = pq.read_table(target)
+    assert table.num_rows == 0
+    assert table.column_names == list(et._organisms.XREF_COLUMNS.values())
+    assert table.schema.field("xref_id").type == pa.string()
+    assert table.schema.field("ensembl_identity").type == pa.float64()
+
+
+def test_failed_xref_conversion_closes_writers(monkeypatch, tmp_path):
+    source = ORGANISMS / "GCA/000/001/405/29/ensembl/2026_04/geneset/xref.tsv.gz"
+    with gzip.open(source, "rt") as stream:
+        header, first = stream.readline(), stream.readline()
+    invalid = first.rstrip("\n").split("\t")
+    invalid[header.rstrip("\n").split("\t").index("db_name")] = ""
+    raw = tmp_path / "xref.tsv.gz"
+    with gzip.open(raw, "wt") as stream:
+        stream.write(header + first * 100 + "\t".join(invalid) + "\n")
+
+    open_csv = et._organisms.csv.open_csv
+    writer_class = pq.ParquetWriter
+    writers = []
+
+    def small_batches(*args, **kwargs):
+        kwargs["read_options"].block_size = 512
+        return open_csv(*args, **kwargs)
+
+    def track_writer(*args, **kwargs):
+        writer = writer_class(*args, **kwargs)
+        writers.append(writer)
+        return writer
+
+    monkeypatch.setattr(et._organisms.csv, "open_csv", small_batches)
+    monkeypatch.setattr(et._organisms.pq, "ParquetWriter", track_writer)
+    target = tmp_path / "tables/xrefs.parquet"
+    try:
+        with pytest.raises(ValueError, match="without db_name"):
+            et._organisms._write_xrefs(raw, {"xrefs": target})
+        assert writers and all(not writer.is_open for writer in writers)
+        assert not list(target.parent.iterdir())
+    finally:
+        for writer in writers:
+            writer.close()
 
 
 def test_annotation_without_alt_file(monkeypatch, tmp_path):
