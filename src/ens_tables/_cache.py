@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import os
 import shutil
@@ -14,6 +15,10 @@ class ChecksumError(Exception):
 
 def ftp_root():
     return os.environ.get("ENS_TABLES_FTP", "https://ftp.ensembl.org/pub").rstrip("/")
+
+
+def organisms_root():
+    return os.environ.get("ENS_TABLES_ORGANISMS", "https://ftp.ebi.ac.uk/pub/ensemblorganisms").rstrip("/")
 
 
 def cache_root():
@@ -42,22 +47,30 @@ def temporary(directory, suffix=""):
     return Path(name)
 
 
-def download(url, directory, expected_sum=None, suffix=""):
-    """Download `url` to a new temporary file in `directory`, verified against a BSD checksum."""
+def md5(path):
+    digest = hashlib.md5()
+    with open(path, "rb") as stream:
+        while chunk := stream.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download(url, directory, expected=None, digest=bsd_sum, suffix=""):
+    """Download `url` to a new temporary file in `directory`, verified when `expected` is given."""
     path = temporary(directory, suffix)
     logger.info("Downloading %s", url)
     try:
         with urllib.request.urlopen(url) as response, path.open("wb") as out:
             shutil.copyfileobj(response, out, 1 << 20)
-        if expected_sum is not None and (actual := bsd_sum(path)) != expected_sum:
-            raise ChecksumError(f"{url}: expected checksum {expected_sum}, got {actual}")
+        if expected is not None and (actual := digest(path)) != expected:
+            raise ChecksumError(f"{url}: expected checksum {expected}, got {actual}")
     except BaseException:
         path.unlink()
         raise
     return path
 
 
-def fetch(url, dest, expected_sum=None):
+def fetch(url, dest, expected=None, digest=bsd_sum):
     if not dest.exists():
-        download(url, dest.parent, expected_sum).replace(dest)
+        download(url, dest.parent, expected, digest).replace(dest)
     return dest

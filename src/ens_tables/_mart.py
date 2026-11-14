@@ -11,7 +11,7 @@ import pyarrow.compute as pc
 import pyarrow.csv as csv
 import pyarrow.parquet as pq
 
-from ._cache import cache_root, download, fetch, ftp_root, temporary
+from ._cache import cache_root, download, fetch, ftp_root, logger, temporary
 
 LAST_RELEASE = 116
 TABLE_FORMAT = 1
@@ -83,11 +83,14 @@ def _read_dump(path, columns):
 
 def _table_path(release, table):
     path = _local(release) / f"tables-v{TABLE_FORMAT}" / f"{table}.parquet"
-    if not path.exists():
+    if path.exists():
+        logger.info("Using cached %s", table)
+    else:
         columns = _schema(release)[table]
         name = f"{table}.txt.gz"
         raw = download(_url(release, name), path.parent, _checksums(release)[name], suffix=".txt.gz")
         try:
+            logger.info("Converting %s", name)
             part = temporary(path.parent, ".parquet")
             pq.write_table(_read_dump(raw, columns), part)
             part.replace(path)
