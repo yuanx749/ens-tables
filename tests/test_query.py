@@ -1,8 +1,14 @@
+import gzip
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
 import ens_tables as et
+from ens_tables import _mart
 from ens_tables._cache import bsd_sum, fetch
+
+FTP = Path(__file__).parent / "data" / "ftp"
 
 HUMAN = "hsapiens_gene_ensembl"
 TP53 = "ENSG00000141510"
@@ -150,6 +156,36 @@ def test_checksum_mismatch(tmp_path):
     with pytest.raises(et.ChecksumError):
         fetch(source.as_uri(), tmp_path / "copy", (1, 1))
     assert list(tmp_path.iterdir()) == [source]
+
+
+def test_release_with_older_dump_format(monkeypatch, tmp_path):
+    """Releases up to 82 ship CHECKSUMS.gz, and older dumps escape newlines as a backslash and a newline."""
+    target = tmp_path / "ftp/release-75/mysql/ensembl_mart_75"
+    target.mkdir(parents=True)
+    for path in (FTP / "release-116/mysql/ensembl_mart_116").glob("*.gz"):
+        data = path.read_bytes()
+        if path.name == "meta_conf__xml__dm.txt.gz":
+            data = gzip.compress(gzip.decompress(data).replace(b"\\n", b"\\\n"), mtime=0)
+        (target / path.name.replace("ensembl_mart_116", "ensembl_mart_75")).write_bytes(data)
+    checksums = [
+        f"{checksum} {blocks} {path.name}"
+        for path in sorted(target.glob("*.gz"))
+        for checksum, blocks in [bsd_sum(path)]
+    ]
+    (target / "CHECKSUMS.gz").write_bytes(gzip.compress("\n".join(checksums).encode()))
+    monkeypatch.setenv("ENS_TABLES_FTP", (tmp_path / "ftp").as_uri())
+    monkeypatch.setenv("ENS_TABLES_CACHE", str(tmp_path / "cache"))
+    for function in [_mart._checksums, _mart._schema, _mart._datasets, _mart._config]:
+        function.cache_clear()
+    genes = et.query(HUMAN, ["external_gene_name"], {"chromosome_name": "MT"}, release=75)
+    assert rows(genes) == [("MT-CO1",), ("MT-ND1",)]
+    for function in [_mart._checksums, _mart._schema, _mart._datasets, _mart._config]:
+        function.cache_clear()
+
+
+def test_release_89_is_rejected():
+    with pytest.raises(ValueError, match="Release 89"):
+        et.query(HUMAN, ["ensembl_gene_id"], release=89)
 
 
 @pytest.mark.internet

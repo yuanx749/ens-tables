@@ -87,6 +87,7 @@ et.annotations("GCA_000001405.29")  # published providers, annotation dates and 
 - `xrefs()` returns one row per object and external record, and `level` says whether the record is attached to the gene, a transcript or a protein. Rows are limited to the genes of `genes()` with the same `include_alt`; rows outside them, such as LRG records, are counted in `attrs["excluded_rows"]` after applying `db`. `db` takes full `db_name` values such as `"HGNC Symbol"` or `"GO"`.
 - `homologies()` reads the homology file of the assembly's own species. Each row links one of its genes (`ensembl_gene_id`) to a gene of `ref_species`. The relation is directional: mouse homologs of human genes and human homologs of mouse genes are different sets. `homology_type` is `homolog_rbbh` or `homolog_bbh` as published, not Compara's one-to-one or one-to-many types, and `query_perc_id` and `query_perc_cov` refer to the gene of the assembly.
 - `db` and `ref_species` accept a name or a list of names. Omit them or pass `None` for no restriction; empty lists and blank names raise an error.
+- Empty fields in the source files, such as genes without a name, are missing values in all four tables.
 
 Common tasks:
 
@@ -112,7 +113,10 @@ entrez_ids = entrez.drop_duplicates(["ensembl_gene_id", "xref_id"]).groupby("ens
 
 ## How it works
 
-For legacy releases with BioMart dumps, Ensembl publishes the tables and dataset configuration on its FTP site (`pub/release-N/mysql/ensembl_mart_N/`). ens-tables downloads the tables a query needs, verifies them against Ensembl's `CHECKSUMS`, stores them as parquet and queries them locally. Seven human release-116 comparisons match BioMart row for row, covering selected gene annotations, HGNC and Entrez cross-references, GO terms, mouse orthologs, and filters. Other releases and the full range of BioMart query semantics still need validation.
+For legacy releases with BioMart dumps, Ensembl publishes the tables and dataset configuration on its FTP site (`pub/release-N/mysql/ensembl_mart_N/`). ens-tables downloads the tables a query needs, verifies them against Ensembl's `CHECKSUMS`, stores them as parquet and queries them locally. Seven human release-116 comparisons match BioMart row for row, covering selected gene annotations, HGNC and Entrez cross-references, GO terms, mouse orthologs, and filters. Thirteen older-release comparisons also match: four each for releases 75, 80 and 105 cover human and mouse mitochondrial genes, chromosome-21 HGNC/Entrez mappings and chromosome-22 mouse orthologs. For release 110, only the chromosome-22 ortholog comparison is verified; the other three archive queries returned HTTP 500. Other releases and the full range of BioMart query semantics are not validated.
+
+- Release 89 is not supported: its dumps are compressed a second time with bzip2.
+- GRCh37: release 75 is the last Ensembl release on GRCh37 (`release=75`). The GRCh37 BioMart at `grch37.ensembl.org` publishes no table dumps, so its later cross-reference updates are not available.
 
 - Downloads are per table: for human, about 6 MB for gene attributes, 1 MB per ortholog species and 35 MB for transcript attributes, plus 37 MB once per release for BioMart's configuration and schema.
 - The cache lives in `~/.cache/ens-tables` (`$XDG_CACHE_HOME` is respected); set `ENS_TABLES_CACHE` to move it. Cached queries work offline.

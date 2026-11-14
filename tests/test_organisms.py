@@ -110,6 +110,11 @@ class TestTables:
         assert mouse.attrs["assembly_name"] == "GRCh38"
         assert len(et.homologies(**HUMAN, homology="2026_07_13")["ref_species"].unique()) > 1
 
+    def test_homologies_missing_names_are_null(self):
+        homologies = et.homologies(**HUMAN, homology="2026_07_13")
+        assert homologies["ref_gene_name"].isna().sum() == 24
+        assert not (homologies[["external_gene_name", "ref_gene_name"]] == "").any().any()
+
     def test_unknown_ref_species(self):
         with pytest.raises(ValueError, match="Unknown ref_species"):
             et.homologies(**HUMAN, homology="2026_07_13", ref_species="mouse")

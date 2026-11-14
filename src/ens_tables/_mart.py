@@ -15,12 +15,14 @@ from ._cache import cache_root, download, fetch, ftp_root, logger, temporary
 
 LAST_RELEASE = 116
 TABLE_FORMAT = 1
+CONFIG_FORMAT = 2
 ESCAPES = {"0": "\0", "b": "\b", "n": "\n", "r": "\r", "t": "\t", "Z": "\x1a"}
 ARROW_TYPES = dict.fromkeys(["tinyint", "smallint", "mediumint", "int", "bigint"], pa.int64()) | dict.fromkeys(
     ["float", "double", "decimal"], pa.float64()
 )
 TABLE_SQL = re.compile(r"CREATE TABLE `(\w+)` \((.*?)\n\) ENGINE", re.S)
 COLUMN_SQL = re.compile(r"^\s+`(\w+)` (\w+)", re.M)
+DUMP_TOKEN = re.compile(rb"\\.|\t|[^\\\t]+", re.S)
 BOOLEAN_VALUES = {True: True, False: False, "only": True, "excluded": False}
 QUALIFIERS = {"=", ">=", "<="}
 
@@ -41,8 +43,13 @@ def _unescape(text):
 def _checksums(release):
     if not 1 <= release <= LAST_RELEASE:
         raise ValueError(f"BioMart table dumps exist for Ensembl releases up to {LAST_RELEASE}, not {release}.")
+    if release == 89:
+        raise ValueError("Release 89 publishes its BioMart dumps compressed a second time with bzip2; not supported.")
+    name = "CHECKSUMS.gz" if release <= 82 else "CHECKSUMS"
+    path = fetch(_url(release, name), _local(release) / name)
+    text = gzip.decompress(path.read_bytes()).decode() if name.endswith(".gz") else path.read_text()
     checksums = {}
-    for line in fetch(_url(release, "CHECKSUMS"), _local(release) / "CHECKSUMS").read_text().splitlines():
+    for line in text.splitlines():
         checksum, blocks, name = line.split()
         checksums[name] = (int(checksum), int(blocks))
     return checksums
@@ -117,12 +124,38 @@ def _dataset_xml(release, dataset):
     ids = _datasets(release).set_index("dataset")["dataset_id_key"]
     if dataset not in ids.index:
         raise ValueError(f"Unknown dataset {dataset!r} in release {release}; see ens_tables.datasets().")
-    prefix = f"{ids[dataset]}\t".encode()
     with gzip.open(_fetch(release, "meta_conf__xml__dm.txt.gz")) as stream:
-        for line in stream:
-            if line.startswith(prefix):
-                return _unescape(line.split(b"\t")[1].decode("utf-8"))
-    raise ValueError(f"No BioMart configuration for {dataset!r} in release {release}.")
+        record = _record(stream, f"{ids[dataset]}\t".encode())
+    if record is None:
+        raise ValueError(f"No BioMart configuration for {dataset!r} in release {release}.")
+    return _unescape(_fields(record)[1].decode("utf-8"))
+
+
+def _record(stream, prefix):
+    """The dump row starting with `prefix`; older dumps write an embedded newline as a backslash and a newline."""
+    parts, at_start = None, True
+    for line in stream:
+        if at_start and line.startswith(prefix):
+            parts = []
+        if parts is not None:
+            parts.append(line)
+        body = line.removesuffix(b"\n")
+        at_start = (len(body) - len(body.rstrip(b"\\"))) % 2 == 0
+        if at_start and parts is not None:
+            return b"".join(parts).removesuffix(b"\n")
+    return None
+
+
+def _fields(record):
+    fields, parts = [], []
+    for token in DUMP_TOKEN.findall(record):
+        if token == b"\t":
+            fields.append(b"".join(parts))
+            parts = []
+        else:
+            parts.append(token)
+    fields.append(b"".join(parts))
+    return fields
 
 
 def _spec(element):
@@ -182,7 +215,7 @@ def _parse_config(xml):
 
 @cache
 def _config(release, dataset):
-    path = _local(release) / "config" / f"{dataset}.xml.gz"
+    path = _local(release) / f"config-v{CONFIG_FORMAT}" / f"{dataset}.xml.gz"
     if not path.exists():
         xml = _dataset_xml(release, dataset)
         part = temporary(path.parent, ".xml.gz")

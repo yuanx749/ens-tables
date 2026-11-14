@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 
 from ._cache import cache_root, download, fetch, logger, md5, organisms_root, temporary
 
-TABLE_FORMAT = 2
+TABLE_FORMAT = 3
 ROW_GROUP = 100_000
 ACCESSION = re.compile(r"(GC[AF])_(\d{3})(\d{3})(\d{3})\.(\d+)")
 ANNOTATION = re.compile(r"\d{4}_\d{2}")
@@ -201,11 +201,10 @@ def _read_xref(path):
 
 def _read_homology(path):
     table = csv.read_csv(path, parse_options=csv.ParseOptions(delimiter="\t", quote_char=False))
-    return {
-        "homologies": table.select([*HOMOLOGY_COLUMNS, "query_assembly"]).rename_columns(
-            [*HOMOLOGY_COLUMNS.values(), "query_assembly_name"]
-        )
-    }
+    names = [*HOMOLOGY_COLUMNS.values(), "query_assembly_name"]
+    columns = [table[name] for name in [*HOMOLOGY_COLUMNS, "query_assembly"]]
+    columns = [_blank_to_null(column) if pa.types.is_string(column.type) else column for column in columns]
+    return {"homologies": pa.table(dict(zip(names, columns, strict=True)))}
 
 
 def _geneset(assembly, provider, annotation, include_alt):
