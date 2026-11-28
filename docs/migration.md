@@ -1,12 +1,12 @@
-# Migrating from BioMart, pybiomart and scanpy.queries
+# Migrating BioMart code
 
-Ensembl BioMart is frozen at release 116 and is not moving to the new Ensembl platform. This guide covers two steps: keeping existing BioMart queries working, and moving to the new platform's tables when you need annotation after release 116.
+This guide is for code that queries Ensembl BioMart, directly or through pybiomart or `scanpy.queries`. BioMart is frozen at release 116 and is not moving to the new Ensembl platform. ens-tables supports the queries and releases described below; annotation after release 116 needs the new platform's tables.
 
 ## 1. Keep existing BioMart queries
 
 ### pybiomart
 
-For the supported query and navigation methods shown below, change the import. The tested queries preserve pybiomart's columns and dtypes; see the limitations below before migrating other uses.
+For the supported query and navigation methods below, change the import. The tested queries preserve pybiomart's columns and dtypes; check the differences below before migrating other uses.
 
 ```python
 from ens_tables.pybiomart import Dataset, Server  # instead of: from pybiomart import Dataset, Server
@@ -42,7 +42,7 @@ annotations = queries.biomart_annotations(
 
 ### Raw martservice XML
 
-For a single-dataset XML query using supported attributes and filters, pass the dataset, attribute names and filter values to `query()`. For example:
+A single-dataset XML query with supported attributes and filters becomes one `query()` call:
 
 ```xml
 <Query virtualSchemaName="default" formatter="TSV" header="0" uniqueRows="1">
@@ -62,7 +62,7 @@ et.query("hsapiens_gene_ensembl", ["ensembl_gene_id", "hgnc_symbol"], {"chromoso
 
 `uniqueRows="1"` is the default; pass `unique=False` for `uniqueRows="0"`. A boolean filter written as `excluded="1"` becomes `False`, and `excluded="0"` becomes `True`.
 
-`query()` returns a DataFrame and does not parse XML or replace GSEApy's `Biomart` class. Multi-dataset XML queries and other BioMart formatters are outside this interface.
+`query()` takes Python arguments, not XML, and is not a drop-in replacement for GSEApy's `Biomart` class. Multi-dataset queries and other BioMart formatters are not supported.
 
 ### Differences from a BioMart server
 
@@ -70,7 +70,7 @@ et.query("hsapiens_gene_ensembl", ["ensembl_gene_id", "hgnc_symbol"], {"chromoso
 |---|---|---|
 | Option filters such as `ensembl_gene_id` | pybiomart rejects them as unknown | supported |
 | Empty filter values (`[]`, `""`, `[""]`) | ignored by some filters, rejected by others | an error; leave the filter out instead |
-| `chromosomal_region` | supported | an error; use `chromosome_name`, `start`, `end` and `strand` |
+| `chromosomal_region` | supported | an error; for one interval, use `chromosome_name`, `start`, `end` and optional `strand`; query separate intervals individually |
 | Sequences and other server-computed attributes | supported | marked unavailable in `attributes()`; querying them raises an error |
 | Marts other than `ENSEMBL_MART_ENSEMBL`, virtual schemas other than `default` | available | an error |
 | Attributes from several attribute pages in one query | an error | the same error |
@@ -83,11 +83,11 @@ et.query("hsapiens_gene_ensembl", ["ensembl_gene_id", "hgnc_symbol"], {"chromoso
 | GRCh37 | `grch37.ensembl.org` | `release=75`, the last release on GRCh37, with its 2014 annotation |
 | Release 89 | archive | not supported; its dumps are compressed twice |
 
-Tested: nine release-116 comparisons with pybiomart 0.2.0 and Scanpy 1.13.0 on human and mouse match on columns, dtypes and values after sorting rows.
+Nine release-116 comparisons with pybiomart 0.2.0 and Scanpy 1.13.0 on human and mouse match on columns, dtypes and values after sorting rows.
 
 ## 2. Move to the new Ensembl platform
 
-Annotation after release 116 appears only on the new platform. Its tables are pinned by assembly accession and annotation date, and homologies also by homology date:
+Choose tables by assembly accession and annotation date, and homologies also by homology date:
 
 ```python
 import ens_tables as et
@@ -96,7 +96,7 @@ human = {"assembly": "GCA_000001405.29", "annotation": "2026_04"}
 genes = et.genes(**human)
 ```
 
-For human and mouse 2026_04, the tested shared gene and transcript fields match release 116 when empty and missing gene descriptions are treated alike. HGNC and Entrez mappings match after projecting to unique gene–external-record pairs and excluding missing BioMart mappings. The new functions return separate tables with their own row structure and dtypes, so migrating a query can require projection, deduplication or a join.
+For human and mouse 2026_04, the tested shared gene and transcript field values match release 116 when empty and missing gene descriptions are treated alike. Human HGNC mappings and human and mouse Entrez mappings also match after projection to unique gene and external ID pairs, excluding missing BioMart mappings. These comparisons use the default `include_alt=True`. The new functions return separate tables with their own rows and dtypes, so a migrated query can need a projection, deduplication or join.
 
 | BioMart attribute | New platform |
 |---|---|
@@ -109,9 +109,9 @@ For human and mouse 2026_04, the tested shared gene and transcript fields match 
 | `uniprotswissprot` | `xrefs(db="UniProtKB/Swiss-Prot")`: `xref_id` |
 | `mmusculus_homolog_ensembl_gene`, `mmusculus_homolog_orthology_type` | `homologies(..., homology="2026_07_13", ref_species="mus_musculus")`: `ref_gene_stable_id`, `homology_type` |
 
-This table locates corresponding fields; it does not promise identical GO, UniProt or homology relations across the two platforms. `xrefs()` keeps gene-, transcript- and protein-level records. For a gene-level mapping, select the gene ID and external ID columns and deduplicate; the README shows GO and Entrez examples.
+The table maps fields only; GO, UniProt and homology relations can differ between the platforms. `xrefs()` keeps records at gene, transcript and protein level. For a gene-level mapping, select the gene and external ID columns and drop duplicates, as in the [common tasks](new-platform.md#common-tasks).
 
-Homologies differ in kind, not only in name: the new platform publishes `homolog_rbbh` and `homolog_bbh` pairs from each species' own file, not Compara's one-to-one and one-to-many types. Human-to-mouse and mouse-to-human pairs are different sets, so read the file of the species you start from.
+Homologies come from a different method: the new platform publishes `homolog_rbbh` and `homolog_bbh` pairs from each species' own file instead of Compara's one-to-one and one-to-many types. Human-to-mouse and mouse-to-human pairs are different sets, so read the file of the species you start from.
 
 ### Recipes
 

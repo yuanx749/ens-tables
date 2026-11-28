@@ -330,8 +330,9 @@ def query(dataset, attributes, filters=None, *, release=LAST_RELEASE, unique=Tru
     """Answer a BioMart query from the release's table dumps.
 
     `attributes` and `filters` use BioMart's internal names, as listed by `attributes()` and
-    `filters()`. List filters take a list or a comma-separated string; boolean filters take
-    True/'only' or False/'excluded'. `unique` drops duplicate rows, like BioMart's `uniqueRows`.
+    `filters()`. Boolean filters take True/'only' or False/'excluded'; equality filters take a
+    value, a list or a comma-separated string, while range filters take one value. Empty selections
+    raise an error. `unique` drops duplicate rows, like BioMart's `uniqueRows`.
     """
     config = _config(release, dataset)
     attributes = list(attributes)

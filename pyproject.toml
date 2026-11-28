@@ -4,13 +4,26 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ens-tables"
-version = "0.1.0.dev0"
-description = "Ensembl gene annotation, cross-references and orthologs as pandas DataFrames, built from Ensembl's bulk files"
+version = "0.1.0"
+description = "Ensembl gene annotation, cross-references and homologs as pandas DataFrames, read from Ensembl's bulk files and cached locally"
 readme = "README.md"
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]
+authors = [{ name = "yuanx749" }]
 requires-python = ">=3.11"
 dependencies = ["pandas>=2.2", "pyarrow>=15"]
+keywords = ["ensembl", "biomart", "gene annotation", "bioinformatics", "pandas"]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+
+[project.urls]
+Source = "https://github.com/yuanx749/ens-tables"
+Documentation = "https://github.com/yuanx749/ens-tables/tree/main/docs"
+Changelog = "https://github.com/yuanx749/ens-tables/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 test = ["pytest>=8"]
