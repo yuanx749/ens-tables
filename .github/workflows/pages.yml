@@ -1,0 +1,45 @@
+name: Publish docs to Pages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency: github-pages
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/pages'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: Prepare documentation
+        run: |
+          site="$RUNNER_TEMP/site"
+          mkdir "$site"
+          cp -R docs "$site/"
+          sed 's|](https://github.com/yuanx749/ens-tables/blob/main/docs/|](docs/|g' README.md > "$site/index.md"
+          cat >> "$site/index.md" <<'EOF'
+
+          ```{toctree}
+          :hidden:
+          :glob:
+
+          docs/**
+          GitHub <https://github.com/yuanx749/ens-tables>
+          ```
+          EOF
+      - id: deploy
+        uses: yuanx749/auto-sphinx-page-action@v5
+        with:
+          sourcedir: ${{ runner.temp }}/site
+          requirements: .github/pages/requirements.txt
+          sphinx-args: -c "${{ github.workspace }}/.github/pages"
